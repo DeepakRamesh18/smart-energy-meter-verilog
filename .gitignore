@@ -1,0 +1,6 @@
+# simulation output
+*.out
+*.vcd
+*.vvp
+sim
+sim.out

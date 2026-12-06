@@ -73,6 +73,48 @@ The testbench prints a PASS or FAIL line for each check and `ALL TESTS PASSED` a
 - The schedule values, keys, and thresholds are placeholder parameters.
 - The service keys are stored as plain parameters and the clear is not rate-limited.
 
+## Why the code is written this way
+
+Each block in the code has a comment banner with `WHAT` and `WHY`. The main reasons, so they
+are easy to remember when you open the code again:
+
+- **There is no FSM.** The meter has no modes, only flags (tamper, phase fail, trip), so
+  flags and counters are enough.
+- **Per-phase values are arrays, and the ports are flattened buses.** Phase `i` of a wide bus
+  is `[i*8 +: 8]` (or 16 or 32 wide). One flattening block at the bottom copies the arrays into
+  the ports. `keys` is a wire only so the stored keys can be sliced the same way.
+- **`power` is 16 bits and the sums are 18 bits.** 8 bits times 8 bits needs 16 bits
+  (255 x 255 = 65025), and three 16-bit values added together can need 18.
+- **Pulses come from `new_sum`, not the old total.** Comparing what the total would become with
+  `LIMIT` makes the pulse fire on the same sample that crosses the limit.
+- **`sample_valid` gates every reading.** The clock is much faster than the ADC, so without it
+  the same reading would be added on every tick.
+- **The accumulator subtracts `LIMIT` instead of resetting to 0.** The energy past the limit is
+  real, so keeping the remainder loses nothing. `pulse` defaults to 0 every tick, which keeps it
+  one tick long.
+- **`billing_rst` is a wire and uses `|`.** A register would copy `paid` one tick late. `|`
+  combines the 3-bit buses bit by bit (`||` would give one answer for all phases).
+- **A pulse and a billing reset on the same tick start the new bill at 1.** No unit is lost.
+- **Billing reset never touches the lifetime counter.** It is the meter's permanent record, and
+  only a full reset clears it. `wraps` remembers each rollover of the 8-bit counter.
+- **The tamper latch keeps measuring.** Stopping the meter would help the cheater, since
+  measuring less means paying less. The set branch comes first, so an alarm cannot be cleared
+  while the cover is still open. Clearing needs the strobe AND the right key.
+- **Phase loss needs `N` low readings in a row, only on `sample_valid`.** One low reading could
+  be a glitch, and between readings the wires can hold stale or zero values. It checks
+  "below `MIN_VOLTAGE`", not `== 0`, because real wires are noisy.
+- **The clear is written before the set.** If a clear and a new failure (or overload) land on
+  the same tick, the failure wins, so a bad meter cannot be cleared by accident.
+- **`last_power` has no `else`.** A clocked branch that assigns nothing holds its value, and
+  that holding is the memory. An `else <= 0` would erase it.
+- **`phases_ok = 3 - (sum of the phase_fail bits)`.** Plain `3 - phase_fail` would subtract the
+  bus's numeric value (3'b100 is 4), not the number of failed phases.
+- **`peak` resets first and has no final `else`.** A billing reset must win over a bigger
+  reading on the same tick, and a smaller reading must leave the peak alone.
+- **`trip` only raises a signal.** The chip cannot cut power itself. A relay outside the chip
+  watches this output. The meter keeps measuring, because stopping the count would not stop the
+  current, it would only leave the units unbilled.
+
 ## Note
 
 This was an individual project. I used AI tools (Claude) to help me with errors, Verilog
